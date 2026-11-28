@@ -16,6 +16,16 @@ const { cache_read, cache_write } = require('./mirror');
 
 /* ---------- talking to the server ---------- */
 
+// The service's clock, as far as this PC can tell. A PC whose clock is wrong signs every call with a
+// time the service refuses as `stale`, and the app looked offline: the refusal carries the service's
+// time in its Date header, and the retry is signed with that instead. Only the time sent moves; whether
+// a reply is fresh is decided by the request it names (device.js open), never by a clock.
+let skew = 0;
+function learn_clock(res) {
+  const at = Date.parse(res.headers.get('date') || '');
+  if (Number.isFinite(at)) skew = at - Date.now();
+}
+
 async function post_json(route, payload, { signed = true, query = {} } = {}) {
   const text = payload === undefined ? '' : JSON.stringify(payload);
   const qs = query_string(query);
@@ -32,10 +42,11 @@ async function post_json(route, payload, { signed = true, query = {} } = {}) {
   };
 
   let me = null;
+  let nonce = null;
   if (signed) {
     me = await ensure_identity();
-    const ts = Date.now();
-    const nonce = crypto.randomBytes(16).toString('hex');
+    const ts = Date.now() + skew;
+    nonce = crypto.randomBytes(16).toString('hex');
     const signature = crypto.sign(null, Buffer.from(request_payload({ method: 'POST', path: route, query: qs, ts, nonce, body: text })), private_key());
     headers.authorization = `SteaMar ${me.device_id}.${me.token}`;
     headers['x-stm-ts'] = String(ts);
@@ -62,7 +73,10 @@ async function post_json(route, payload, { signed = true, query = {} } = {}) {
     const err = fail(code, message, { status: res.status, retry_after, detail: body?.error || null });
     // The two ways an identity dies. Both are recoverable: enroll again, once.
     if (code === 'unknown_device' || code === 'bad_token') err.re_enroll = true;
-    if (code === 'stale') err.retry = true;
+    if (code === 'stale') {
+      learn_clock(res);
+      err.retry = true;
+    }
     throw err;
   }
 
@@ -73,7 +87,7 @@ async function post_json(route, payload, { signed = true, query = {} } = {}) {
     return body?.body && typeof body.body === 'object' ? body.body : body;
   }
   try {
-    const value = open(envelope || { body }, me?.device_id);
+    const value = open(envelope || { body }, me?.device_id, nonce);
     mark_ok();
     return value;
   } catch (err) {
@@ -93,7 +107,7 @@ async function get(route, { query = {}, ttl = 0, cache_name = null } = {}) {
 
   const me = await ensure_identity();
   const url = `${base_url()}${route}${qs ? `?${qs}` : ''}`;
-  const ts = Date.now();
+  const ts = Date.now() + skew;
   const nonce = crypto.randomBytes(16).toString('hex');
   const signature = crypto.sign(null, Buffer.from(request_payload({ method: 'GET', path: route, query: qs, ts, nonce, body: text })), private_key());
 
@@ -131,13 +145,16 @@ async function get(route, { query = {}, ttl = 0, cache_name = null } = {}) {
       detail: body?.error || null,
     });
     if (code === 'unknown_device' || code === 'bad_token') err.re_enroll = true;
-    if (code === 'stale') err.retry = true;
+    if (code === 'stale') {
+      learn_clock(res);
+      err.retry = true;
+    }
     throw err;
   }
 
   let value;
   try {
-    value = open(body, me.device_id);
+    value = open(body, me.device_id, nonce);
   } catch (err) {
     if (err.code && err.api) throw err;
     throw fail('bad_reply', `the reply could not be read (${err.message})`);
@@ -230,8 +247,9 @@ function mark_ok() {
 }
 
 function mark_error(err) {
-  // A 404 for an app the service does not cover is an answer, not an outage.
-  if (err.code === 'unknown_app' || err.code === 'no_fix') return;
+  // A 404 for an app the service does not cover is an answer, not an outage, and so is a search's
+  // pre-flight refused for checking too many titles at once.
+  if (err.code === 'unknown_app' || err.code === 'no_fix' || err.code === 'verdict_rate') return;
   last_error = { at: Date.now(), code: err.code || 'error', message: err.message };
 }
 
@@ -239,6 +257,6 @@ function mark_error(err) {
 // a failed boot with note_error, and reset() forgets both.
 const seen = () => ({ last_ok, last_error });
 const note_error = (value) => { last_error = value; };
-const forget_contact = () => { last_ok = null; last_error = null; };
+const forget_contact = () => { last_ok = null; last_error = null; skew = 0; };
 
 module.exports = { post_json, get, call, seen, note_error, forget_contact };

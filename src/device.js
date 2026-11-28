@@ -170,8 +170,8 @@ function forget_server_key() {
 // and a genuine reply is old only by the time it spent on the wire.
 const REPLY_MAX_AGE_MS = 10 * 60 * 1000;
 
-// A reply is only a reply if the pinned key signed it, for this device, and recently.
-function open(reply, device_id) {
+// A reply is only a reply if the pinned key signed it, for this device, and in answer to this request.
+function open(reply, device_id, nonce = null) {
   if (!reply || typeof reply !== 'object' || !reply.sig) throw fail('unsigned_reply', 'the reply carried no signature');
   if (device_id && reply.device !== device_id) throw fail('wrong_device', 'the reply names a different device');
   const { sig, ...core } = reply;
@@ -182,6 +182,13 @@ function open(reply, device_id) {
     Buffer.from(String(sig), 'base64'),
   );
   if (!ok) throw fail('bad_reply_signature', 'the reply does not answer for the pinned server key');
+  // The service names the request a reply answers: the request's nonce, inside the signature. A reply
+  // that names this request is its answer whatever this PC's clock says, and a played-back one names
+  // an older request. Only a reply that names none, from a service before that, is judged by its age.
+  if (core.nonce !== undefined) {
+    if (!nonce || core.nonce !== nonce) throw fail('wrong_reply', 'the reply answers a different request');
+    return core.body;
+  }
   // `ts` is inside the signature so that an old answer cannot be served again, which only works if
   // somebody reads it. Without this, a copy of last month's /v1/me (before a pause) or /v1/latest
   // (before a fix) passed for today's, from anything between this app and the service.

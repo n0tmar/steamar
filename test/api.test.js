@@ -40,14 +40,21 @@ let me_calls = 0;
 let me_floor = null;
 // How long ago the service signed what it answers. Zero is a live reply.
 let reply_age_ms = 0;
+// The service's own clock, which a test can leave right while it moves the PC's (Date.now).
+const real_now = Date.now;
+// Whether the service refuses a call signed more than two minutes off its clock, as the real one does.
+let clock_checked = false;
+// What a reply names: nothing (a service from before), the request it answers (true), or another one.
+let names = false;
 
 const reply = (status, payload) => new Response(JSON.stringify(payload), {
   status,
-  headers: { 'content-type': 'application/json' },
+  headers: { 'content-type': 'application/json', date: new Date(real_now()).toUTCString() },
 });
 
 function envelope(device, body) {
-  const core = { v: 1, ts: Date.now() - reply_age_ms, device, body };
+  const nonce = names === true ? last_headers['x-stm-nonce'] : names || undefined;
+  const core = { v: 1, ts: real_now() - reply_age_ms, device, body, nonce };
   const sig = crypto.sign(null, Buffer.from(sha256_hex(canonical(core))), signed_with).toString('base64');
   return { ...core, sig };
 }
@@ -65,6 +72,9 @@ require('../src/net').fetch = async (url, init) => {
     return reply(200, { body: { device_id: 'dev_test000000000000', token: 'token-value', server_key: server_pub } });
   }
   if (mode === 'down') throw new TypeError('fetch failed');
+  if (clock_checked && Math.abs(real_now() - Number(last_headers['x-stm-ts'])) > 2 * 60 * 1000) {
+    return reply(401, { error: { code: 'stale', message: 'the request clock is outside the window' } });
+  }
   if (mode === 'unknown_app') return reply(404, { error: { code: 'unknown_app', message: 'no data for app 42' } });
 
   // Who is on this PC, as the real service answers it: the profile, the role, the month.
@@ -103,7 +113,10 @@ require('../src/net').fetch = async (url, init) => {
   }));
 };
 
-const reset = () => { mode = 'ok'; signed_with = server.privateKey; me_floor = null; reply_age_ms = 0; api.reset(); };
+const reset = () => {
+  mode = 'ok'; signed_with = server.privateKey; me_floor = null; reply_age_ms = 0; clock_checked = false; names = false;
+  api.reset();
+};
 
 /* ---------- what counts as an answer ---------- */
 
@@ -188,6 +201,31 @@ test('a reply signed long ago is refused, so an old answer cannot be played back
   api.reset();
   assert.equal((await api.reach()).addable, 11);
   reply_age_ms = 0;
+});
+
+// Ten PCs never got past "Can't connect right now": their clocks were wrong, so the service refused
+// every call they signed. The refusal carries the service's time, and the call is signed again with it.
+test('a PC whose clock is wrong still gets in, and still refuses a played-back reply', async () => {
+  reset();
+  clock_checked = true;
+  names = true;
+  // Three hours ahead: a time zone set wrong, and the hands moved until the time looked right.
+  Date.now = () => real_now() + 3 * 60 * 60 * 1000;
+  try {
+    const before = calls;
+    assert.equal((await api.reach()).addable, 11);
+    assert.equal(calls, before + 2, 'refused once as stale, then answered');
+    assert.ok(Math.abs(Number(last_headers['x-stm-ts']) - real_now()) < 5000, 'the second call carried the service\'s time');
+    assert.equal(api.state().last_error, null);
+
+    // A genuine reply signed for this device, but naming another request, is not this call's answer:
+    // the reply's age cannot say so on a PC like this one, and the name does.
+    names = 'a'.repeat(32);
+    api.reset();
+    await assert.rejects(() => api.reach(), (err) => err.code === 'wrong_reply');
+  } finally {
+    Date.now = real_now;
+  }
 });
 
 test('rotating the pin throws away every mirrored answer', async () => {

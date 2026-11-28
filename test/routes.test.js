@@ -17,10 +17,12 @@ process.env.STEAM_ROOT = path.join(ROOT, 'steam');
 process.env.STEAMAR_API = 'http://127.0.0.1:9';
 globalThis.fetch = async () => { throw new Error('offline'); }; // the trending chart is not under test
 
-// A link the engine hands to Windows is written down here instead of opened.
+// A link the engine hands to Windows is written down here instead of opened. It travels in the
+// environment (desktop.js open_link), never on the command line.
 const opened = [];
 require('node:child_process').execFile = (file, args, ...rest) => {
-  opened.push(args[args.length - 1]);
+  const options = rest.find((arg) => arg && typeof arg === 'object') || {};
+  opened.push(options.env ? options.env.STEAMAR_URL : args[args.length - 1]);
   const done = rest.find((arg) => typeof arg === 'function');
   if (done) done(null, '', '');
 };

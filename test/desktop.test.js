@@ -45,8 +45,9 @@ test('a link is opened only when it is https, or plain http on this machine', ()
     'http://example.com/',
     'https://example.com/a b',
     'https://example.com/"&calc',
-    'https://example.com/|calc',
-    'https://example.com/^calc',
+    'https://example.com/<x>',
+    'https://example.com/a\x07b',
+    'https://example.com:123456/',
     '',
   ]) {
     started.length = 0;
@@ -54,12 +55,34 @@ test('a link is opened only when it is https, or plain http on this machine', ()
     assert.equal(started.length, 0, `nothing starts for ${url}`);
   }
 
-  for (const url of ['https://steamar.cc/donate', 'http://127.0.0.1:8080/admin', 'http://localhost/x']) {
+  // A fix on online-fix's own file server has a port, and a download link may carry a query.
+  for (const url of [
+    'https://steamar.cc/donate',
+    'https://uploads.online-fix.me:2053/uploads/Moving%20Out/Fix%20Repair/MO_Fix_Repair_Steam_Generic.rar',
+    'https://drive.google.com/uc?export=download&id=1a2b',
+    'https://x.test/a&calc|whoami^b/%CD%/!PATH!/Baldur\'s',
+    'http://127.0.0.1:8080/admin',
+    'http://localhost/x',
+  ]) {
     started.length = 0;
     assert.deepEqual(desktop.open_link(url), { opened: url });
     assert.equal(started[0].file, 'cmd');
-    assert.deepEqual(started[0].args, ['/c', 'start', '""', url], 'the link is one argument of its own');
+    assert.deepEqual(started[0].args, ['/v:on', '/d', '/s', '/c', '"start "" "!STEAMAR_URL!""'], 'the command line is the same for every link');
+    assert.equal(started[0].options.env.STEAMAR_URL, url, 'the link travels in the environment');
   }
+});
+
+// The guard above lets & % ! ^ | through because cmd never parses the link: it is read with delayed
+// expansion, after the line is parsed. This asks the real cmd what it makes of such a link.
+test('cmd hands on a link read from the environment exactly as it was', { skip: process.platform !== 'win32' }, () => {
+  const url = 'https://x.test:2053/a&calc&b|whoami|c^d/%CD%/%PATH%/!PATH!/(e)/Baldur\'s?f=1&g=2';
+  const out = child_process.execFileSync('cmd', ['/v:on', '/d', '/s', '/c', '"echo [!STEAMAR_URL!]"'], {
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    env: { ...process.env, STEAMAR_URL: url },
+    encoding: 'utf8',
+  });
+  assert.equal(out.trim(), `[${url}]`);
 });
 
 test('a folder picker gets its title and start folder through the environment, never in the script', async () => {

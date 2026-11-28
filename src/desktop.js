@@ -4,7 +4,7 @@
 // in the default browser, put text on the clipboard, show a folder picker, open a folder in Explorer.
 // steam:// links are not handled here; steam.js does that.
 // Trap: nothing the page sends is placed inside a command line. Links must match SAFE_LINK, and
-// text and folder names travel in environment variables.
+// links, text and folder names travel in environment variables.
 
 const { execFile, spawn } = require('node:child_process');
 const paths = require('./paths');
@@ -12,18 +12,25 @@ const { bad_request, not_found } = require('./errors');
 
 // A link straight from the fixes tab. The WebView2 window drops window.open() popups, so the engine
 // hands the url to the shell instead - the same door steam:// links already use.
-// The shape of a link this app is allowed to hand to Windows: https anywhere, plain http only on this
-// machine. A local run of the site is a real door for whoever is building it, and nothing else gets to
-// be opened as http - the guard exists so a page cannot launch file:// or a shell, not to stop the
-// person who owns the box from testing their own site.
-const SAFE_LINK = /^(?:https:\/\/[\w.-]+|http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?)\/[^\s"'`<>&|^]*$/i;
+// The shape of a link this app is allowed to hand to Windows: https anywhere, on any port (a file host
+// may run on one of its own: online-fix's is :2053), plain http only on this machine. A local run of the
+// site is a real door for whoever is building it, and nothing else gets to be opened as http - the guard
+// exists so a page cannot launch file:// or a shell, not to stop the person who owns the box from
+// testing their own site. A port, & | ^ ' and % are allowed because the link never reaches a command
+// line (open_link); what a link never holds unescaped - spaces, controls, " < > ` - is still refused.
+const SAFE_LINK = /^(?:https:\/\/[\w.-]+|http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]))(?::\d{1,5})?\/[^\s\x00-\x1f"<>`]*$/i;
 
+// The link travels in an environment variable, read with delayed expansion (!STEAMAR_URL!), which cmd
+// does after it has parsed the line: an & or a % in a link is a character, never a command or a
+// variable. `start` then hands it to the default browser, the same door steam:// links use.
 function open_link(url) {
   const u = String(url || '').trim();
-  // No quotes, no shell metacharacters: this is the same `start "" <url>` shape the steam:// links
-  // already use, and it resolves through the user's default browser.
   if (!SAFE_LINK.test(u)) throw bad_request('that is not a link we can open');
-  execFile('cmd', ['/c', 'start', '""', u], { windowsHide: true });
+  execFile('cmd', ['/v:on', '/d', '/s', '/c', '"start "" "!STEAMAR_URL!""'], {
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    env: { ...process.env, STEAMAR_URL: u },
+  });
   return { opened: u };
 }
 
